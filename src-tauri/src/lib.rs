@@ -189,11 +189,12 @@ fn apply_window_flags(app: &AppHandle, s: &Settings) {
         return;
     };
     let _ = win.set_always_on_top(s.always_on_top);
-    let _ = win.set_ignore_cursor_events(s.click_through);
     let _ = win.set_size(LogicalSize::new(
         BASE_W * clamped_scale(s.scale),
         BASE_H * clamped_scale(s.scale),
     ));
+    // After the resize: the resync reads the window rect, so it has to see the new one.
+    input::set_click_through_lock(app, s.click_through);
     if let Some(panel) = app.get_webview_window(PANEL_LABEL) {
         let _ = panel.set_always_on_top(s.always_on_top);
     }

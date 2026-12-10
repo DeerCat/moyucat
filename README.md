@@ -28,6 +28,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 - 键盘：按下的键由对应侧的爪去戳，键帽下沉、手臂带分离线
 - 鼠标：指针手移到鼠标垫（`mouseMode`），身体朝鼠标那侧探身；移动即重新落位
 - 拖拽：抓住身体即 `start_dragging`，松手后 700ms 写回窗口位置
+- 穿透：光标不在小猫轮廓（cat 椭圆 ∪ 尾巴带 ∪ 键盘桌面带）内时窗口自动透传，空白处的点击与右键落到下层应用；按住左键期间强制不穿透，否则拖到轮廓边缘会断
 - 打开设置：在宠物上**右键**；或托盘**右键**。托盘**左键**显示/隐藏宠物
 - 纯浏览器预览下没有后端，设置落 `localStorage`，右键改为 `window.open("panel.html")`
 
@@ -74,7 +75,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 | `scale` | 0.65 | 渲染缩放，滑杆 0.30..1.60；改动会回写窗口 x/y 以保持右下角锚定 |
 | `opacity` | 1 | 窗口整体不透明度 |
 | `alwaysOnTop` | true | 置顶 |
-| `clickThrough` | false | 点击穿透 |
+| `clickThrough` | false | 强制整窗穿透；关闭时由 Rust 按小猫轮廓自动判定，见「交互」 |
 | `paused` | false | 暂停输入镜像 |
 | `kbTilt` | 0 | 键盘倾角：0 平放 / 3.4 斜靠姿态 |
 | `kbFacing` | `cat` | 键鼠朝向，见上 |
@@ -88,6 +89,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 ## 已知边界
 
 - 只有 Windows：非 Windows 平台没有输入钩子实现
+- 穿透走 Rust 里的粗轮廓（`input.rs` 的 `CAT_E` / `TAIL_R` / `DESK_R`：按侧倾包络算出的猫椭圆 + 尾巴带 + 键盘桌面带，约占整窗面积 51%），不是逐像素：侧倾到极致的耳朵外沿只剩几个像素余量。尾巴加上随机动画后得改成引擎按帧推包围盒（kurocat 的 `set_tail_picker_bounds` 那条路）
 - 手臂没有 IK：单条锥形带 + 长度夹紧（腕恒比掌尖短 8px），不去判断"够不够得着"
 - 姿态只有 6 种耳型 delta（专注 / 警觉竖耳 / 放松 / 微愠 / 飞机耳 / 打瞌睡）；kurocat 的 grooming、stretch、残影、impactSquash 等未移植
 - `src-tauri/icons/` 不入库（`.gitignore`），干净环境需先 `npm run icons` 再打包

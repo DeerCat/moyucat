@@ -1,6 +1,6 @@
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicI8, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -10,6 +10,22 @@ const CHANNEL_CAP: usize = 256;
 /// pixels and at least this many milliseconds since the last one we forwarded.
 const MOUSE_MIN_PX: i32 = 2;
 const MOUSE_MIN_MS: i64 = 30;
+
+/// Coarse pet silhouette in window-normalised coordinates. The shell has to answer "is the cursor on
+/// the cat" without a renderer, so this is deliberately a loose superset of the ink while the precise
+/// zones (head / nose / tail / keycaps) stay in `engine.ts`, the same split kurocat makes
+/// (lib.rs:8366). The cat ellipse is the union over the lean envelope rather than the rest pose:
+/// `leanTarget` peaks at `leanCursor`/2 + `leanMouse` = 0.9 and `spinePoint` (engine.ts:996) turns
+/// that into a +-36px head shift, so a rest-pose-sized ellipse would make a leaning cat refuse clicks
+/// on its own head. `ry` up to 0.12 keeps the ear tips (design y 82) inside. Tail and desk bands carry
+/// the sway/flick and both board facings.
+const CAT_E: (f32, f32, f32, f32) = (0.47, 0.45, 0.27, 0.33);
+const TAIL_R: (f32, f32, f32, f32) = (0.58, 0.40, 0.86, 0.72);
+const DESK_R: (f32, f32, f32, f32) = (0.04, 0.65, 0.96, 0.92);
+
+/// Idle re-check tick. Moves are event driven, but the window can also move under a cursor that has
+/// not moved since (`go_home`, a scale change, a drag release), so re-read the cursor occasionally.
+const IDLE_TICK: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -51,10 +67,19 @@ static VS_X: AtomicI32 = AtomicI32::new(0);
 static VS_Y: AtomicI32 = AtomicI32::new(0);
 static VS_W: AtomicI32 = AtomicI32::new(1);
 static VS_H: AtomicI32 = AtomicI32::new(1);
+/// Left button as the global hook last saw it. Kept in the hook rather than derived from the
+/// forwarded events because those stop at the pause gate, and a press must stay latched either way.
+static LBTN_DOWN: AtomicBool = AtomicBool::new(false);
+/// The `clickThrough` setting: pin the window transparent instead of following the silhouette.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+/// What was last pushed to the OS: -1 = never applied, 0 = capturing, 1 = click-through.
+static CAPTURE: AtomicI8 = AtomicI8::new(-1);
 
 #[inline]
 fn push(ev: InputEvent) {
-    if PAUSED.load(Ordering::Relaxed) {
+    // Cursor moves bypass the pause gate: the dispatcher needs them to decide whether the window is
+    // click-through even while the pet is frozen, and it drops their webview emit instead.
+    if PAUSED.load(Ordering::Relaxed) && !matches!(ev, InputEvent::MouseMove { .. }) {
         return;
     }
     if let Some(tx) = SENDER.get() {
@@ -157,6 +182,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: usize, lparam: isize) ->
                 }
             }
             WM_LBUTTONDOWN => {
+                LBTN_DOWN.store(true, Ordering::Relaxed);
                 push(InputEvent::MouseDown { button: "left" });
                 // Panel dismissal has to work while the pet is paused too, so
                 // the probe bypasses the pause gate. Consumed in Rust only.
@@ -167,7 +193,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: usize, lparam: isize) ->
                     });
                 }
             }
-            WM_LBUTTONUP => push(InputEvent::MouseUp { button: "left" }),
+            WM_LBUTTONUP => {
+                LBTN_DOWN.store(false, Ordering::Relaxed);
+                push(InputEvent::MouseUp { button: "left" });
+            }
             WM_RBUTTONDOWN => push(InputEvent::MouseDown { button: "right" }),
             WM_RBUTTONUP => push(InputEvent::MouseUp { button: "right" }),
             WM_MBUTTONDOWN => push(InputEvent::MouseDown { button: "middle" }),
@@ -201,6 +230,7 @@ fn hook_thread() {
 
     refresh_virtual_screen();
     clear_held_keys();
+    LBTN_DOWN.store(false, Ordering::Relaxed);
 
     unsafe {
         let mut init_msg: MSG = std::mem::zeroed();
@@ -260,12 +290,96 @@ fn pet_rect(app: &AppHandle) -> Option<(i32, i32, f32, f32)> {
     Some((pos.x, pos.y, size.width as f32, size.height as f32))
 }
 
+/// Cursor in physical screen pixels, for the ticks that have no move event behind them.
+fn cursor_pos() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Is this window-normalised point on the pet? The input is deliberately unclamped, since outside
+/// the window has to count as outside the silhouette.
+fn over_pet(rx: f32, ry: f32) -> bool {
+    let (cx, cy, erx, ery) = CAT_E;
+    let dx = (rx - cx) / erx;
+    let dy = (ry - cy) / ery;
+    if dx * dx + dy * dy <= 1.0 {
+        return true;
+    }
+    let in_rect = |(l, t, r, b): (f32, f32, f32, f32)| rx >= l && rx <= r && ry >= t && ry <= b;
+    in_rect(TAIL_R) || in_rect(DESK_R)
+}
+
+#[inline]
+fn should_ignore(over: bool) -> bool {
+    if LOCKED.load(Ordering::Relaxed) {
+        return true;
+    }
+    // kurocat lib.rs:9694: the window stays capturable while the button is held, or a drag that
+    // crosses out of the silhouette turns the window transparent underneath itself and dies.
+    if LBTN_DOWN.load(Ordering::Relaxed) {
+        return false;
+    }
+    !over
+}
+
+/// Push a verdict to the OS on its edges only: this call toggles a real window style, and doing it
+/// per cursor event would churn it.
+fn apply_capture(app: &AppHandle, ignore: bool) {
+    let want = if ignore { 1 } else { 0 };
+    if CAPTURE.load(Ordering::Relaxed) == want {
+        return;
+    }
+    CAPTURE.store(want, Ordering::Relaxed);
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_ignore_cursor_events(ignore);
+    }
+}
+
+/// Verdict from a fresh cursor read, for everything not driven by a move event. With no cursor
+/// report available, stay capturable so the pet can never become impossible to grab.
+fn resync_capture(app: &AppHandle) {
+    // Re-assert even if the verdict is unchanged: DWM, wallpaper engines and Show-Desktop have been
+    // observed clearing WS_EX_TRANSPARENT behind us, which kurocat self-heals the same way (lib.rs:9730).
+    CAPTURE.store(-1, Ordering::Relaxed);
+    if LOCKED.load(Ordering::Relaxed) {
+        apply_capture(app, true);
+        return;
+    }
+    let over = match (cursor_pos(), pet_rect(app)) {
+        (Some((x, y)), Some((left, top, w, h))) => {
+            over_pet((x - left) as f32 / w, (y - top) as f32 / h)
+        }
+        _ => true,
+    };
+    apply_capture(app, should_ignore(over));
+}
+
 fn dispatcher_thread(app: AppHandle, rx: std::sync::mpsc::Receiver<InputEvent>) {
     let mut rect: Option<(i32, i32, f32, f32)> = None;
     let mut rect_at = Instant::now();
-    while let Ok(mut ev) = rx.recv() {
-        if let InputEvent::PanelProbe { x, y } = ev {
-            dismiss_panel_outside(&app, x, y);
+    loop {
+        let mut ev = match rx.recv_timeout(IDLE_TICK) {
+            Ok(ev) => ev,
+            Err(RecvTimeoutError::Timeout) => {
+                // Whatever rect the moves were using is at least a tick old now.
+                rect = None;
+                resync_capture(&app);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let InputEvent::PanelProbe { x, y } = &ev {
+            dismiss_panel_outside(&app, *x, *y);
             continue;
         }
         if let InputEvent::MouseMove {
@@ -284,6 +398,11 @@ fn dispatcher_thread(app: AppHandle, rx: std::sync::mpsc::Receiver<InputEvent>) 
             if let Some((left, top, w, h)) = rect {
                 *rel_x = (*x - left) as f32 / w;
                 *rel_y = (*y - top) as f32 / h;
+                apply_capture(&app, should_ignore(over_pet(*rel_x, *rel_y)));
+            }
+            if PAUSED.load(Ordering::Relaxed) {
+                // The capture verdict is all this event was for; a frozen pet still gets no input.
+                continue;
             }
         }
         let _ = app.emit_to("main", "pet-input", &ev);
@@ -309,4 +428,12 @@ pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);
     #[cfg(windows)]
     clear_held_keys();
+}
+
+/// `clickThrough` on pins the whole window transparent; off hands the decision to the silhouette so
+/// the desktop behind the pet stays reachable. Applied straight away, since the cursor may well not
+/// move again for a while after the toggle.
+pub fn set_click_through_lock(app: &AppHandle, locked: bool) {
+    LOCKED.store(locked, Ordering::Relaxed);
+    resync_capture(app);
 }
