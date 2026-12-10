@@ -44,6 +44,17 @@ pub enum Facing {
     Viewer,
 }
 
+/// KuroCat's `eyeGazeMode` (catEngine.ts:484, default 'screen'): `Screen` keeps a screen-centred
+/// basis and fades into direct eye contact as the cursor nears the pet, `Window` always looks
+/// straight at the cursor.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GazeMode {
+    #[default]
+    Screen,
+    Window,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -56,6 +67,8 @@ pub struct Settings {
     pub kb_tilt: f64,
     /// Board and mouse together, facing the cat or the viewer.
     pub kb_facing: Facing,
+    /// Which cursor basis the eyes follow.
+    pub eye_gaze_mode: GazeMode,
     /// Spawn-time effects: the typed-key bubbles and the LMB/RMB/MMB badges.
     pub key_bubbles: bool,
     pub click_bubbles: bool,
@@ -75,6 +88,7 @@ impl Default for Settings {
             paused: false,
             kb_tilt: 0.0,
             kb_facing: Facing::Cat,
+            eye_gaze_mode: GazeMode::Screen,
             key_bubbles: true,
             click_bubbles: true,
             x: -1,

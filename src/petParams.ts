@@ -89,6 +89,14 @@ export interface MotionParams {
   /** How much of the cursor lean survives while mousing: the reach has to win, or the
    *  body leans away from the plate whenever the pointer sits on the other side. */
   leanMouseCursorDamp: number;
+  /** KuroCat's window-relative gains (catEngine.ts:5038), a whole step above the screen ones
+   *  because a cursor inside the pet window crosses the whole eye range in a short distance. */
+  gazeLocalGainX: number;
+  gazeLocalGainY: number;
+  /** Band of window-normalised distance from the eye where direct eye contact fades in over the
+   *  screen-centred basis (catEngine.ts:5057). */
+  gazeHaloNear: number;
+  gazeHaloFar: number;
   curiosityGain: number;
   curiosityDecay: number;
 }
@@ -147,6 +155,10 @@ export const DEFAULT_MOTION: MotionParams = {
   leanCursor: 0.3,
   leanMouse: 0.75,
   leanMouseCursorDamp: 0.4,
+  gazeLocalGainX: 2.15,
+  gazeLocalGainY: 2.05,
+  gazeHaloNear: 0.38,
+  gazeHaloFar: 0.82,
   curiosityGain: 0.4,
   curiosityDecay: 1.1
 };

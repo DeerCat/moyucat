@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Facing } from "./engine";
+import type { Facing, GazeMode } from "./engine";
 
 export interface Settings {
   scale: number;
@@ -10,6 +10,7 @@ export interface Settings {
   paused: boolean;
   kbTilt: number;
   kbFacing: Facing;
+  eyeGazeMode: GazeMode;
   keyBubbles: boolean;
   clickBubbles: boolean;
   x: number;
@@ -29,6 +30,7 @@ const DEFAULTS: Settings = {
   paused: false,
   kbTilt: 0,
   kbFacing: "cat",
+  eyeGazeMode: "screen",
   keyBubbles: true,
   clickBubbles: true,
   x: -1,

@@ -12,6 +12,9 @@ const items = Array.from(document.querySelectorAll<HTMLButtonElement>(".item[dat
 const facingPills = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-group="kbFacing"] .pill')
 );
+const gazePills = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-group="eyeGazeMode"] .pill')
+);
 
 type Flag = "kbTilt" | "keyBubbles" | "clickBubbles" | "alwaysOnTop" | "clickThrough" | "paused";
 
@@ -23,6 +26,7 @@ let settings: Settings = {
   paused: false,
   kbTilt: 0,
   kbFacing: "cat",
+  eyeGazeMode: "screen",
   keyBubbles: true,
   clickBubbles: true,
   x: -1,
@@ -51,6 +55,9 @@ function render() {
   opacityOut.textContent = `${Math.round(settings.opacity * 100)}%`;
   facingPills.forEach((pill) =>
     pill.classList.toggle("active", pill.dataset.value === settings.kbFacing)
+  );
+  gazePills.forEach((pill) =>
+    pill.classList.toggle("active", pill.dataset.value === settings.eyeGazeMode)
   );
   items.forEach((item) =>
     item.classList.toggle("on", flagOn(item.dataset.flag as Flag))
@@ -91,6 +98,14 @@ for (const slider of [scale, opacity]) {
 for (const pill of facingPills) {
   pill.addEventListener("click", () => {
     settings.kbFacing = pill.dataset.value === "viewer" ? "viewer" : "cat";
+    void saveSettings(settings);
+    render();
+  });
+}
+
+for (const pill of gazePills) {
+  pill.addEventListener("click", () => {
+    settings.eyeGazeMode = pill.dataset.value === "window" ? "window" : "screen";
     void saveSettings(settings);
     render();
   });

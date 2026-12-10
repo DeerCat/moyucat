@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const CHANNEL_CAP: usize = 256;
@@ -17,7 +18,17 @@ pub enum InputEvent {
     KeyUp { vk: u32 },
     MouseDown { button: &'static str },
     MouseUp { button: &'static str },
-    MouseMove { x: i32, y: i32, nx: f32, ny: f32 },
+    /// `nx/ny` is normalised over the whole virtual screen; `rx/ry` is normalised over the pet
+    /// window and filled in by the dispatcher, which is the thread that owns window access. The
+    /// 0.5 seed means "cursor dead centre" if a rect has never been read.
+    MouseMove {
+        x: i32,
+        y: i32,
+        nx: f32,
+        ny: f32,
+        rx: f32,
+        ry: f32,
+    },
     MouseWheel { delta: i32, horizontal: bool },
     /// Never forwarded to the webview: consumed by the dispatcher to dismiss
     /// the panel when a left click lands outside it.
@@ -140,6 +151,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: usize, lparam: isize) ->
                         y: ms.pt.y,
                         nx: ((ms.pt.x - VS_X.load(Ordering::Relaxed)) as f32 / w).clamp(0.0, 1.0),
                         ny: ((ms.pt.y - VS_Y.load(Ordering::Relaxed)) as f32 / h).clamp(0.0, 1.0),
+                        rx: 0.5,
+                        ry: 0.5,
                     });
                 }
             }
@@ -235,11 +248,43 @@ fn dismiss_panel_outside(app: &AppHandle, x: i32, y: i32) {
     }
 }
 
+/// Pet window rect in physical pixels, for the window-relative half of the cursor report.
+fn pet_rect(app: &AppHandle) -> Option<(i32, i32, f32, f32)> {
+    use tauri::Manager;
+    let win = app.get_webview_window("main")?;
+    let pos = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    if size.width < 1 || size.height < 1 {
+        return None;
+    }
+    Some((pos.x, pos.y, size.width as f32, size.height as f32))
+}
+
 fn dispatcher_thread(app: AppHandle, rx: std::sync::mpsc::Receiver<InputEvent>) {
-    while let Ok(ev) = rx.recv() {
+    let mut rect: Option<(i32, i32, f32, f32)> = None;
+    let mut rect_at = Instant::now();
+    while let Ok(mut ev) = rx.recv() {
         if let InputEvent::PanelProbe { x, y } = ev {
             dismiss_panel_outside(&app, x, y);
             continue;
+        }
+        if let InputEvent::MouseMove {
+            x,
+            y,
+            rx: rel_x,
+            ry: rel_y,
+            ..
+        } = &mut ev
+        {
+            // Dragging the pet moves the window under the cursor, so the cache stays short.
+            if rect.is_none() || rect_at.elapsed() >= Duration::from_millis(120) {
+                rect = pet_rect(&app).or(rect);
+                rect_at = Instant::now();
+            }
+            if let Some((left, top, w, h)) = rect {
+                *rel_x = (*x - left) as f32 / w;
+                *rel_y = (*y - top) as f32 / h;
+            }
         }
         let _ = app.emit_to("main", "pet-input", &ev);
     }

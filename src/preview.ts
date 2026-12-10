@@ -71,6 +71,21 @@ engine.resize(DESIGN_W, DESIGN_H, dpr);
 engine.show = { ...cfg.show };
 const srcCtx = src.getContext("2d")!;
 
+/* Live pointer for the gaze: the view canvas stands in for the pet window, so a pointer inside it
+   is the window basis and the page is the only screen a browser can see. KuroCat has the same
+   limitation, which is why his embedded mode drops the screen basis entirely (catEngine.ts:5042). */
+view.addEventListener("pointermove", (e) => {
+  const r = view.getBoundingClientRect();
+  engine.mouseMove(
+    e.clientX / window.innerWidth,
+    e.clientY / window.innerHeight,
+    (crop[0] + ((e.clientX - r.left) / r.width) * crop[2]) / DESIGN_W,
+    (crop[1] + ((e.clientY - r.top) / r.height) * crop[3]) / DESIGN_H,
+    vnow
+  );
+  if (!live) step(1);
+});
+
 let vnow = 0;
 let live = false;
 const pose: Pose = {};
@@ -255,6 +270,10 @@ const MOTION_KEYS: Spec[] = [
   { key: "leanCursor", label: "跟随光标侧倾", min: 0, max: 2, step: 0.01 },
   { key: "leanMouse", label: "用鼠标时侧倾", min: 0, max: 1.5, step: 0.01 },
   { key: "leanMouseCursorDamp", label: "用鼠标时光标侧倾残留", min: 0, max: 1, step: 0.01 },
+  { key: "gazeLocalGainX", label: "对视横向增益", min: 1, max: 3.5, step: 0.05 },
+  { key: "gazeLocalGainY", label: "对视纵向增益", min: 1, max: 3.5, step: 0.05 },
+  { key: "gazeHaloNear", label: "对视内圈", min: 0.1, max: 0.6, step: 0.01 },
+  { key: "gazeHaloFar", label: "对视外圈", min: 0.4, max: 1.3, step: 0.01 },
   { key: "curiosityGain", label: "好奇增益", min: 0, max: 1, step: 0.01 },
   { key: "curiosityDecay", label: "好奇衰减", min: 0, max: 4, step: 0.05 }
 ];
@@ -550,7 +569,11 @@ addRow((row) => {
   b.textContent = "移动鼠标";
   b.addEventListener("click", () => {
     for (let i = 1; i <= 12; i++) {
-      engine.mouseMove(0.5 + 0.45 * Math.sin(i / 3), 0.4 + 0.3 * Math.cos(i / 4), vnow + i * 40);
+      // Synthetic orbit: the same point feeds both bases, since there is no real window to
+      // place it in. The live pointer above is what calibrates the halo blend.
+      const mx = 0.5 + 0.45 * Math.sin(i / 3);
+      const my = 0.4 + 0.3 * Math.cos(i / 4);
+      engine.mouseMove(mx, my, mx, my, vnow + i * 40);
       step(3);
     }
   });

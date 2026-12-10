@@ -131,6 +131,10 @@ const KB = { cx: 200, cy: 352, w: 248, h: 74 };
  *  more the two facings land on different rows because the mirror is about that line. */
 const MOUSE = { x: 44, y: 345, rx: 18.5, ry: 23 };
 export type Facing = "cat" | "viewer";
+/** KuroCat's own two bases (catEngine.ts:5042): `screen` rides the screen centre so a pet parked
+ *  in a corner does not stare at the opposite corner forever, `window` is the plain straight line
+ *  from the eyes to the cursor. */
+export type GazeMode = "screen" | "window";
 
 const SLEEP_AFTER_MS = 28_000;
 const FREEZE_AFTER_MS = 600_000;
@@ -215,6 +219,11 @@ class Spring {
 }
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+/** KuroCat's local helper at catEngine.ts:4867, used only by the gaze halo blend. */
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / Math.max(1e-3, b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const follow = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 
@@ -279,6 +288,11 @@ export class PetEngine {
   private curiosity = 0;
   private cursorNX = 0.5;
   private cursorNY = 0.5;
+  /** Cursor over the pet window, starting exactly on the eye reference so a pet that has never
+   *  seen a pointer is not permanently cross-eyed at its own frame edge. */
+  private cursorRelX = CAT.cx / DESIGN_W;
+  private cursorRelY = (CAT.topY + 0.24 * CAT.height) / DESIGN_H;
+  private eyeGazeMode: GazeMode = "screen";
   private eyeLookX = 0;
   private eyeLookY = 0;
   private faceTurnX = 0;
@@ -357,6 +371,11 @@ export class PetEngine {
     if (this.paws.R.mode === "mouse") this.paws.R.mode = "idle";
   }
 
+  /** KuroCat normalises anything unexpected to `screen` (catEngine.ts:2520). */
+  setGazeMode(mode: GazeMode) {
+    this.eyeGazeMode = mode === "window" ? "window" : "screen";
+  }
+
   /** Mouse plate centre: `viewer` is the `cat` seat rotated 180° about the board centre. */
   private mouseSeat(): { x: number; y: number } {
     return this.kbFacing === "cat"
@@ -411,6 +430,13 @@ export class PetEngine {
     const y = (clientY - rect.top) * (ch / Math.max(1, rect.height));
     const vt = this.getViewportTransform();
     return { x: (x - vt.offsetX) / vt.scale, y: (y - vt.offsetY) / vt.scale };
+  }
+
+  /** Client px -> the window-normalised basis the gaze's local half reads directly
+   *  (catEngine.ts:5034 works in this space). */
+  clientToWindow(clientX: number, clientY: number): Point {
+    const p = this.clientToLogical(clientX, clientY);
+    return { x: p.x / DESIGN_W, y: p.y / DESIGN_H };
   }
 
   /** KuroCat's keycaps and tap hotspots never start a window drag (main.ts:5655-5695), so
@@ -615,12 +641,17 @@ export class PetEngine {
     return false;
   }
 
-  mouseMove(nx: number, ny: number, t: number) {
+  /** `nx/ny` is the cursor normalised over the whole virtual screen, `rx/ry` over the pet
+   *  window only; kurocat keeps both because the two bases mean different things
+   *  (catEngine.ts:5034-5059). */
+  mouseMove(nx: number, ny: number, rx: number, ry: number, t: number) {
     if (this.paused) return;
     this.now = t;
     this.markInput(t);
     this.cursorNX = nx;
     this.cursorNY = ny;
+    this.cursorRelX = rx;
+    this.cursorRelY = ry;
     // KuroCat multiplies both axes by dir = -1 when the keyboard faces the cat
     // (catEngine.ts:3953): the desk is the user's desktop seen from behind, so the
     // plate drifts opposite the cursor on both axes.
@@ -849,13 +880,27 @@ export class PetEngine {
     this.mouseOffset.x += (this.mouseOffset.tx - this.mouseOffset.x) * follow(28, dt);
     this.mouseOffset.y += (this.mouseOffset.ty - this.mouseOffset.y) * follow(28, dt);
 
-    // KuroCat's screen-basis gaze (obsEyeAnchor.ts:129-132, his shipped default: anchor centered,
-    // upward gaze gentler) reads the raw cursor, not the mirrored plate -- the eyes and body
-    // track the user's pointer across the screen while the desk plate drifts opposite it.
-    const gazeDx = clamp((this.cursorNX - 0.5) * 2, -1, 1);
-    const gazeDy = clamp((this.cursorNY - 0.5) * 2, -1, 1);
-    const gx = Math.tanh(gazeDx * 1.15);
-    const gy = Math.tanh(gazeDy * (gazeDy < 0 ? 0.85 : 1.05));
+    // KuroCat runs two gaze bases and blends them by how close the cursor is to the pet
+    // (catEngine.ts:5034-5059): the window basis is a straight line from the eye to the pointer,
+    // the screen basis keeps a pet parked in a screen corner from rolling its eyes at the opposite
+    // corner forever. Both read the raw cursor, not the mirrored plate. `cursorOverCat` is not
+    // ported: our window is the 420x440 stage, so a pointer anywhere on the cat already lands
+    // inside the near edge of the halo.
+    const localDx = this.cursorRelX - CAT.cx / DESIGN_W;
+    const localDy = this.cursorRelY - (CAT.topY + 0.24 * CAT.height) / DESIGN_H;
+    const localGx = Math.tanh(localDx * m.gazeLocalGainX);
+    const localGy = Math.tanh(localDy * m.gazeLocalGainY);
+    let gx = localGx;
+    let gy = localGy;
+    if (this.eyeGazeMode === "screen") {
+      const gazeDx = clamp((this.cursorNX - 0.5) * 2, -1, 1);
+      const gazeDy = clamp((this.cursorNY - 0.5) * 2, -1, 1);
+      const screenGx = Math.tanh(gazeDx * 1.15);
+      const screenGy = Math.tanh(gazeDy * (gazeDy < 0 ? 0.85 : 1.05));
+      const localBlend = 1 - smoothstep(m.gazeHaloNear, m.gazeHaloFar, Math.hypot(localDx, localDy));
+      gx = screenGx * (1 - localBlend) + localGx * localBlend;
+      gy = screenGy * (1 - localBlend) + localGy * localBlend;
+    }
     this.eyeLookX = clamp(this.eyeXSpring.step(dt, gx), -1.05, 1.05);
     this.eyeLookY = clamp(this.eyeYSpring.step(dt, gy), -1.05, 1.05);
     this.faceTurnX = this.faceTurnSpring.step(dt, gx * 5.2 + this.spineLean * 8.0);

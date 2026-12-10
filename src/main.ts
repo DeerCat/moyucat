@@ -11,6 +11,8 @@ interface InputEvent {
   button?: string;
   nx?: number;
   ny?: number;
+  rx?: number;
+  ry?: number;
   delta?: number;
   horizontal?: boolean;
 }
@@ -59,6 +61,7 @@ function applySettings(s: Settings) {
   engine.setPaused(s.paused);
   engine.setKbTilt(s.kbTilt);
   engine.setKbFacing(s.kbFacing);
+  engine.setGazeMode(s.eyeGazeMode);
   engine.keyBubbles = s.keyBubbles;
   engine.clickBubbles = s.clickBubbles;
   if (s.clickThrough) {
@@ -116,7 +119,17 @@ function attachBrowserInput() {
     wake();
   });
   window.addEventListener("pointermove", (e) => {
-    engine.mouseMove(e.clientX / window.innerWidth, e.clientY / window.innerHeight, performance.now());
+    // The browser has no way to see a cursor outside the page, so the screen basis and the window
+    // basis collapse onto the page itself: kurocat disables the screen half for the same reason
+    // (catEngine.ts:5042 gates on !embedded).
+    const rel = engine.clientToWindow(e.clientX, e.clientY);
+    engine.mouseMove(
+      e.clientX / window.innerWidth,
+      e.clientY / window.innerHeight,
+      rel.x,
+      rel.y,
+      performance.now()
+    );
     wake();
   });
   window.addEventListener("pointerdown", (e) => {
@@ -230,7 +243,7 @@ if (IN_SHELL) {
         engine.keyUp(payload.vk!);
         break;
       case "mouseMove":
-        engine.mouseMove(payload.nx!, payload.ny!, t);
+        engine.mouseMove(payload.nx!, payload.ny!, payload.rx ?? 0.5, payload.ry ?? 0.5, t);
         break;
       case "mouseDown":
         engine.mouseDown(payload.button!, t);

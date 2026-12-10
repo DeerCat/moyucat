@@ -78,6 +78,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 | `paused` | false | 暂停输入镜像 |
 | `kbTilt` | 0 | 键盘倾角：0 平放 / 3.4 斜靠姿态 |
 | `kbFacing` | `cat` | 键鼠朝向，见上 |
+| `eyeGazeMode` | `screen` | 眼神跟随：`screen` 以屏幕中心为基准、靠近小猫时切到对视 / `window` 始终以小猫为起点直视鼠标 |
 | `keyBubbles` | true | 击键气泡 |
 | `clickBubbles` | true | 左/右/中键徽标 |
 | `x` / `y` | -1 | 物理左下角原点；-1 = 首次启动落主屏右下角 |
