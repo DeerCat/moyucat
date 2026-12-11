@@ -29,7 +29,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 - 鼠标：指针手移到鼠标垫（`mouseMode`），身体朝鼠标那侧探身；移动即重新落位
 - 拖拽：抓住身体即 `start_dragging`，松手后 700ms 写回窗口位置
 - 穿透：光标不在小猫轮廓（cat 椭圆 ∪ 尾巴带 ∪ 键盘桌面带）内时窗口自动透传，空白处的点击与右键落到下层应用；按住左键期间强制不穿透，否则拖到轮廓边缘会断
-- 打开设置：在宠物上**右键**；或托盘**右键**。托盘**左键**显示/隐藏宠物
+- 打开设置：在宠物上**右键**；或托盘**右键**。托盘**左键**显示/隐藏宠物。面板分两个 tab：「猫咪与键鼠」是原有全部控件，「装饰」见下文
 - 纯浏览器预览下没有后端，设置落 `localStorage`，右键改为 `window.open("panel.html")`
 
 ## 架构
@@ -46,7 +46,8 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 | `src/main.ts` | 宠物窗口宿主：事件接线、拖拽、光标热区、`resize` |
 | `src/settings.ts` | `Settings` 前后端镜像；壳内走 `invoke`，浏览器退回 `pet-settings:v1` |
 | `src/panel.ts` + `panel.html` | 设置面板（常驻、只 hide 不 close） |
-| `src/preview.ts` + `preview*.html` | 标定页：实时滑杆与姿态 delta 编辑 |
+| `src/decorations/` | 装饰系统：`types.ts` 词汇表（`AnchorName`/`Layer`/`Mount`/`Ink`/`applyMount`）、`duck.ts` 第一件样例、`index.ts` 注册表与 `drawLayer` |
+| `src/preview.ts` + `preview*.html` | 标定页：实时滑杆与姿态 delta 编辑（`preview-deco.html` + `src/decoPreview.ts` 是装饰 Mount 的标定页，dev-only，不进打包输入） |
 
 ### 视口
 
@@ -55,6 +56,49 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 ### 朝向镜像
 
 `kbFacing` = `cat`（键盘背对读者）或 `viewer`。翻转是整套键鼠绕键盘中心转 180°：座位、换爪、道具锚定相关的倾斜符号一起翻，眼睛与光标项仍跟原始光标（[src/engine.ts](src/engine.ts) 的 `mouseSeat()` / `mousePaw`）。
+
+键盘中心不是手摆的常数，`kbCx` 按**小猫坐在「键盘 ∪ 鼠标」并集的中央**推出来：鼠标外缘超出键盘近排半宽 `MOUSE_OVERHANG − KB_HALF = 46.2`，并集中心就朝座位那侧偏一半（23.1），键盘便朝反方向让出这 23.1 —— `cat` 落 219.1、`viewer` 落 172.9，而 `CAT.cx` 始终是 196。这样按鼠标的前肢不必横跨整块键盘；也让的是件而不是猫，Rust 那个静态 `CAT_E` 粗轮廓照旧贴得住，翻 facing 时小猫也不会在窗口里横跳。
+
+## 装饰
+
+**一件装饰 = 一个整体模型。** 可调面只有 `Mount { dx, dy, scale, tilt }` 四个数加一个遮挡开关，模型内部几何（鸭嘴大小、镜片尺寸、描边重量）在装饰文件里定死，不做成参数。描边重量 `OUTLINE` 全局统一（1.6，与桌面件同档），不逐件调。
+
+锚点帧是有限集合，由引擎拥有（`PetEngine.anchorFrame(name)`，返回设计坐标下的原点与转角）；装饰只声明自己挂哪一帧：
+
+| 帧 | 原点来源 | 视差档 | 备注 |
+| --- | --- | --- | --- |
+| `crown` | head 原点 + `(faceTurnX·0.18, -32)` | 0.18 | -32 是实测颅顶墨面（design y 106），不是 head 命中椭圆的上缘 -52 |
+| `face` | head 原点 + `(faceTurnX·0.72, 0)` | 0.72 | 群内眼位 `(±23, -1)`、眼球约 29.6×26.8 —— 眼镜的镜片中心直接取这两个数 |
+| `ear.L` / `ear.R` | 耳根 `side·(rootCx+flatten·spread)`，`pivotY+flatten·drop` | 0.18 | 帧角含耳朵自身 `lean`，所以耳饰跟着竖耳/飞机耳/耳 flick 一起动 |
+| `neck` | `spinePoint(0.40)` | — | 0.40 是 `KUROCAT_SLICE_HW` 里颅交接给躯干的颈带边界 |
+| `back` | `spinePoint(0.55)` | — | 肩背段；有实际装饰后按墨迹复核 |
+| `desk` | `(kbCx, KB.cy + kbBounce·1.1)` + `kbTilt` | — | **不跟 `kbFacing` 镜像** |
+
+`neck`/`back` 的帧角取脊柱切线减 90°，静息时为 0，即「跟着躯干倾斜但保持直立」，局部 -y 指向体外。
+
+分层走装饰自己的绘制序，`Layer` 与 `onLayer` 的五个插入点一一对应：
+
+```
+keyboard → behind-cat → 后爪 → under-ears → 耳(压体下) → 躯干 → 耳(压体上) → over-ears
+         → 脸 → over-face → 腿臂 → over-desk → 气泡
+```
+
+眼镜/眼罩必须走 `face` + `over-face`，挂 `crown` 会和眼睛错位。小黄鸭是 `crown` + `over-ears`。
+
+每件装饰声明 `ink` 包围盒（局部单位、不含描边），用来算 `scale` 上限：头顶件的墨面一旦高过穿透轮廓上缘（`input.rs` 的 `CAT_E`，design y 53）就点不到，鸭子按实测约到 **0.88**，出厂 0.62 有余量。轮廓真正随装饰撑开属后续轮次，现在这条上限只是约定。
+
+标定页：`npm run dev` 后开 `preview-deco.html`（`?view=head|full&zoom=&dpr=&still=1`）。它走的就是生产路径 —— 引擎渲染 + `engine.onLayer → drawLayer`，所以页面里看到的遮挡关系就是出厂行为；`still=1` 冻结在 bootstrap 第 120 帧，用于逐像素比对重构前后。
+
+### 面板里的可调面
+
+设置面板第二个 tab「装饰」只暴露两样东西，其余全部定死在装饰文件里：
+
+- **Mount 四数**：左右 / 上下 / 大小 / 旋转。`大小` 上限夹到 **0.9**（标定页允许到 1.2），因为头顶件的墨面一出穿透轮廓就点不到，见上。`旋转` 给到 **±180°**（一整圈），滑杆按度数走、存的是弧度；转动绕 `ink` 墨面中心而不是立足点，否则一侧倾斜会把整只鸭子从头顶甩出去。
+- **遮挡**：开 = 走装饰自己的 `layer`；关 = 改走 `behind-cat`，整只猫（含耳朵）盖在它前面。装饰只会「压住猫」或「被猫挡」，件与件之间不互相遮挡，所以这一项是开关而不是选缝；出厂 `layer` 已是 `behind-cat` 的件不显示这一行。
+
+`over-ears` 在 `drawCat` 里排在脸组之前（[src/engine.ts:1618](src/engine.ts) 对上 [src/engine.ts:1623](src/engine.ts)），所以眼睛永远盖在头顶装饰上面——鸭子不会有瞳孔。
+
+落盘的是**覆盖层**：`decorations = { equipped, mounts, occlude }` 三张表都稀疏，没配过的键回落到装饰文件的出厂值。卸下某件写的是保留 id `"none"` 而不是删键，这样「从没配过」和「故意不装」才分得开；面板取设置后按同一规则回显（`equipped[anchor] ?? DEFAULT_EQUIPPED[anchor]`），所以面板说的和猫身上穿的不会打架。
 
 ## 外观标定
 
@@ -82,6 +126,7 @@ Rust 侧工具链由 `src-tauri/rust-toolchain.toml` 钉在 1.90.0；`Cargo.toml
 | `eyeGazeMode` | `screen` | 眼神跟随：`screen` 以屏幕中心为基准、靠近小猫时切到对视 / `window` 始终以小猫为起点直视鼠标 |
 | `keyBubbles` | true | 击键气泡 |
 | `clickBubbles` | true | 左/右/中键徽标 |
+| `decorations` | 三张空表 | `{ equipped, mounts, occlude }`：装了哪件、Mount 覆盖、遮挡。稀疏存，缺键回落装饰文件出厂值，见「装饰」 |
 | `x` / `y` | -1 | 物理左下角原点；-1 = 首次启动落主屏右下角 |
 
 持久化在应用配置目录的 `settings.json`（Windows 下 `%APPDATA%\com.local.moyucat\settings.json`），写入用临时文件 + `rename` 原子替换。窗口 `420×440`、无边框、透明、无阴影、不进任务栏；面板窗口宽 298，高按工作区算出并夹在 360..608。

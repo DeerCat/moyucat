@@ -1,5 +1,6 @@
 import { BOARD_ROWS, BOARD_UNITS, KEYS, KEY_BY_VK, type KeySpec } from "./keyboard";
 import { PET_PARAMS, resolveEar, type ShapeParams } from "./petParams";
+import type { AnchorFrame, AnchorName, Layer } from "./decorations/types";
 
 /** Everything below the Skin block is measured off KuroCat's own 2D renderer:
  *  its 420x440 stage numbers, its spine slices, its peripheral colour table. */
@@ -58,6 +59,17 @@ const DESIGN_H = 440;
 /** KuroCat's seated cat is one spline, not a head balanced on a torso: a spine
  *  from ear tips (t=0) to desk (t=1) with a half-width measured at each slice. */
 const CAT = { cx: 196, topY: 82, height: 226 };
+/** 颅顶墨面相对 head 原点的偏移，实测值：静息时头盖墨面落在 design y 106（headY 138.4），
+ *  即 -32。比 head 命中椭圆的上缘 (-52) 低 20px —— 那个椭圆是宽松的点击区，不是轮廓。耳尖在 y 89。 */
+const CROWN_Y = -32;
+/** 脸部视差的两档：耳朵落在颅骨上、跟在转头后面只走 0.18，脸群走 0.72（catEngine.ts:7554）。
+ *  锚点帧与 drawHeadEars/drawFace 共用这两个常量，装饰的落点才不会和它挂的部件各自漂移。 */
+const PARALLAX_EAR = 0.18;
+const PARALLAX_FACE = 0.72;
+/** 脊柱上的锚点带位：0.40 是 KUROCAT_SLICE_HW 里颅交接给躯干的颈带边界；0.55 取肩背段
+ *  （BODY_SLICES 0.47→54、0.57→62 之间）。等真正有 neck/back 的装饰时再按墨迹复核。 */
+const NECK_T = 0.4;
+const BACK_T = 0.55;
 /** KuroCat's own contour bands, spine parameter first: the head ends at 0.33, 0.40 is the neck
  *  where the skull hands over to the torso, and everything past 0.45 gets the belly swell. Our
  *  slices (below) were measured on the same spine, so each one looks up the band it falls in. */
@@ -130,6 +142,13 @@ const KB = { cx: 200, cy: 352, w: 248, h: 74 };
  *  The seat sits near the board's mid-height; the further it moves off KB.cy, the
  *  more the two facings land on different rows because the mirror is about that line. */
 const MOUSE = { x: 44, y: 345, rx: 18.5, ry: 23 };
+/** The near row is the board's widest (the trapezoid in `drawKeyboard`), so this is the most the
+ *  board reaches either way from its own centre. */
+const KB_HALF = (KB.w * (0.995 + 0.04)) / 2;
+/** The seat's authored distance off the board centre, and how far the mouse's outer edge therefore
+ *  overhangs the board. Both are facing-independent: `viewer` mirrors the set about the board. */
+const SEAT_OFF = KB.cx - MOUSE.x;
+const MOUSE_OVERHANG = SEAT_OFF + MOUSE.rx;
 export type Facing = "cat" | "viewer";
 /** KuroCat's own two bases (catEngine.ts:5042): `screen` rides the screen centre so a pet parked
  *  in a corner does not stare at the opposite corner forever, `window` is the plain straight line
@@ -326,6 +345,11 @@ export class PetEngine {
   keyBubbles = true;
   clickBubbles = true;
 
+  /** Layer hook the shell fills in. It is called at the five seams of the cat's own draw order with
+   *  the ctx still in design coordinates, which is what `anchorFrame` resolves against -- so a
+   *  decoration paints exactly where its `Layer` says without the engine knowing what a duck is. */
+  onLayer?: (layer: Layer, ctx: CanvasRenderingContext2D) => void;
+
   constructor(canvas: HTMLCanvasElement, skin: Skin = BLACK_CAT) {
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) throw new Error("2d context unavailable");
@@ -376,11 +400,23 @@ export class PetEngine {
     this.eyeGazeMode = mode === "window" ? "window" : "screen";
   }
 
+  /** Board centre, placed by rule rather than by hand: the cat sits at the middle of the *whole* desk
+   *  set (board span union mouse span), not the middle of the board. Centring it on the board leaves
+   *  the union lopsided toward the seat, which is what stretches the reaching arm. The mouse overhangs
+   *  the board by `MOUSE_OVERHANG - KB_HALF`, so the union centre sits half of that off the board
+   *  centre -- and the board has to give way by the same amount on the seat's far side.
+   *  The cat never moves, so the shell's static `CAT_E` silhouette stays exact, in both facings. */
+  private get kbCx(): number {
+    const give = (MOUSE_OVERHANG - KB_HALF) / 2;
+    return CAT.cx + (this.kbFacing === "cat" ? give : -give);
+  }
+
   /** Mouse plate centre: `viewer` is the `cat` seat rotated 180° about the board centre. */
   private mouseSeat(): { x: number; y: number } {
+    const kb = this.kbCx;
     return this.kbFacing === "cat"
-      ? { x: MOUSE.x, y: MOUSE.y }
-      : { x: 2 * KB.cx - MOUSE.x, y: 2 * KB.cy - MOUSE.y };
+      ? { x: kb - SEAT_OFF, y: MOUSE.y }
+      : { x: kb + SEAT_OFF, y: 2 * KB.cy - MOUSE.y };
   }
 
   /** The paw that rests on the pointer, always the side the seat sits on. */
@@ -444,7 +480,7 @@ export class PetEngine {
    *  client point, or null where dragging the window is allowed. */
   hitPropAt(clientX: number, clientY: number): "keyboard" | "mouse" | null {
     const p = this.clientToLogical(clientX, clientY);
-    const kdx = p.x - KB.cx;
+    const kdx = p.x - this.kbCx;
     const kdy = p.y - KB.cy;
     const c = Math.cos(this.kbTilt);
     const s = Math.sin(this.kbTilt);
@@ -467,7 +503,7 @@ export class PetEngine {
     const p = this.clientToLogical(clientX, clientY);
     const c = Math.cos(this.kbTilt);
     const s = Math.sin(this.kbTilt);
-    const dx = p.x - KB.cx;
+    const dx = p.x - this.kbCx;
     const dy = p.y - (KB.cy + this.kbBounce * 1.1);
     const lx = c * dx + s * dy;
     const ly = -s * dx + c * dy;
@@ -528,6 +564,74 @@ export class PetEngine {
     return null;
   }
 
+  /** The live frame a decoration mounts on, in design coordinates. The origin already carries that
+   *  frame's own offset and its own face-parallax term, and the angle already carries the part's own
+   *  rotation, so a `Mount` never re-derives head rotation or ear lean. */
+  anchorFrame(name: AnchorName): AnchorFrame {
+    switch (name) {
+      case "crown":
+        return this.headFrame(this.faceTurnX * PARALLAX_EAR, 0, CROWN_Y);
+      case "face":
+        return this.headFrame(this.faceTurnX * PARALLAX_FACE, 0, 0);
+      case "ear.L":
+      case "ear.R":
+        return this.earFrame(name === "ear.L" ? -1 : 1);
+      case "neck":
+        return this.spineFrame(NECK_T);
+      case "back":
+        return this.spineFrame(BACK_T);
+      case "desk":
+        return { x: this.kbCx, y: KB.cy + this.kbBounce * 1.1, angle: this.kbTilt };
+    }
+  }
+
+  /** A point in the head group -- `parallaxX` is the turn term already scaled to that group's tier --
+   *  landed in design coordinates, with the group's rotation as the frame angle. */
+  private headFrame(parallaxX: number, lx: number, ly: number, extra = 0): AnchorFrame {
+    const c = Math.cos(this.headAngle);
+    const s = Math.sin(this.headAngle);
+    const x = parallaxX + lx;
+    return {
+      x: this.headX + x * c - ly * s,
+      y: this.headY + x * s + ly * c,
+      angle: this.headAngle + extra
+    };
+  }
+
+  /** The ear's own hinge: the same mount and lean `drawEars` places its root with, so a piece hung
+   *  here rides perk, flick and the airplane fold instead of re-deriving them. */
+  private earFrame(side: -1 | 1): AnchorFrame {
+    const p = resolveEar({
+      annoyance: this.annoyance,
+      energy: this.energy,
+      sleep: this.sleepAmount,
+      curiosity: this.curiosity
+    });
+    const flatten = Math.max(0, -this.earPerk.x);
+    const flick = side === -1 ? this.earFlick.L : this.earFlick.R;
+    const lean =
+      p.lean - this.earPerk.x * p.perkLean + Math.sin(flick * Math.PI) * PET_PARAMS.motion.flickLean;
+    return this.headFrame(
+      this.faceTurnX * PARALLAX_EAR,
+      side * (p.rootCx + flatten * p.spread),
+      p.pivotY + flatten * p.drop,
+      lean
+    );
+  }
+
+  /** A point on the spine, standing upright against the body's own lean: local -y leaves the
+   *  surface, so a piece authored standing up stays standing up while the cat hunches. */
+  private spineFrame(t: number): AnchorFrame {
+    const e = 0.02;
+    const a = this.spinePoint(Math.max(0, t - e));
+    const b = this.spinePoint(Math.min(1, t + e));
+    return {
+      x: (a.x + b.x) / 2,
+      y: (a.y + b.y) / 2,
+      angle: Math.atan2(b.y - a.y, b.x - a.x) - Math.PI / 2
+    };
+  }
+
   /** Keyboard unit/row -> board-local point, then into canvas space through the
    *  board's own tilt. `depthScale` is KuroCat's fake perspective: far rows are
    *  narrower, so the board reads as lying flat on the desk. `frac` picks a point
@@ -551,7 +655,7 @@ export class PetEngine {
     const c = Math.cos(this.kbTilt);
     const s = Math.sin(this.kbTilt);
     return {
-      x: KB.cx + p.x * c - p.y * s,
+      x: this.kbCx + p.x * c - p.y * s,
       y: KB.cy + this.kbBounce * 1.1 + p.x * s + p.y * c,
     };
   }
@@ -606,7 +710,7 @@ export class PetEngine {
     } else if (mousing) {
       side = freePaw;
     } else {
-      side = this.keyCenter(key, frac).x < KB.cx ? "L" : "R";
+      side = this.keyCenter(key, frac).x < this.kbCx ? "L" : "R";
     }
     const center = this.keyCenter(key, frac);
     const paw = this.paws[side];
@@ -725,7 +829,7 @@ export class PetEngine {
   private spawnBubble(label: string, isSpace: boolean, keyX: number, t: number) {
     if (!this.keyBubbles) return;
     if (this.bubbles.length >= 6) this.bubbles.shift();
-    const baseX = clamp(keyX * 0.45 + KB.cx * 0.55, 125, DESIGN_W - 105);
+    const baseX = clamp(keyX * 0.45 + this.kbCx * 0.55, 125, DESIGN_W - 105);
     const staggerY = 258 + ((this.bubbleSeq % 3) - 1) * 10 + (Math.random() - 0.5) * 6;
     this.bubbles.push({
       label,
@@ -748,7 +852,7 @@ export class PetEngine {
     const gap = 3.5;
     const widths = this.bubbles.map((b) => (b.isSpace ? 40 : Math.max(25, b.label.length * 7.5 + 14)));
     const totalW = widths.reduce((a, b) => a + b, 0) + gap * (this.bubbles.length - 1);
-    const anchor = KB.cx + 12;
+    const anchor = this.kbCx + 12;
     let cursor = clamp(anchor - totalW * 0.5, 126, DESIGN_W - 82 - totalW);
     this.bubbles.forEach((b, i) => {
       b.tx = cursor + widths[i] * 0.5;
@@ -1015,6 +1119,7 @@ export class PetEngine {
       this.drawMouse(ctx);
       this.drawKeyboard(ctx);
     }
+    this.emit("behind-cat");
     if (this.show.cat) {
       this.drawTail(ctx);
       this.drawCat(ctx);
@@ -1023,6 +1128,7 @@ export class PetEngine {
       this.drawIdleLegs(ctx);
       this.drawArms(ctx);
     }
+    this.emit("over-desk");
     if (this.show.desk) {
       this.drawKeyBubbles(ctx);
       this.drawMouseBadges(ctx);
@@ -1070,10 +1176,10 @@ export class PetEngine {
     const gap = 0.9;
     const widthScale = (y: number) => 0.995 + (0.08 * y) / KB.h;
     const topHalfW = (KB.w * widthScale(-halfH)) / 2;
-    const botHalfW = (KB.w * widthScale(halfH)) / 2;
+    const botHalfW = KB_HALF;
 
     ctx.save();
-    ctx.translate(KB.cx, KB.cy + this.kbBounce * 1.1);
+    ctx.translate(this.kbCx, KB.cy + this.kbBounce * 1.1);
     ctx.rotate(this.kbTilt);
 
     ctx.fillStyle = KB_SHADOW;
@@ -1493,6 +1599,10 @@ export class PetEngine {
     ctx.closePath();
   }
 
+  private emit(layer: Layer) {
+    this.onLayer?.(layer, this.ctx);
+  }
+
   private drawCat(ctx: CanvasRenderingContext2D) {
     const base = this.spinePoint(1.0);
 
@@ -1507,6 +1617,7 @@ export class PetEngine {
       ctx.fill();
     }
 
+    this.emit("under-ears");
     // A perked ear has to disappear into the dome, so it goes under the body fill:
     // the skull then owns the silhouette and the ear's flat base chord can neither
     // throw a corner past the crown nor leave a half-transparent fringe. An ear
@@ -1523,12 +1634,14 @@ export class PetEngine {
     ctx.globalAlpha = 1;
 
     if (inFront) this.drawHeadEars(ctx);
+    this.emit("over-ears");
 
     ctx.save();
     ctx.translate(this.headX, this.headY);
     ctx.rotate(this.headAngle);
     this.drawFace(ctx);
     ctx.restore();
+    this.emit("over-face");
   }
 
   private drawHeadEars(ctx: CanvasRenderingContext2D) {
@@ -1537,7 +1650,7 @@ export class PetEngine {
     ctx.rotate(this.headAngle);
     // Ears sit on the skull, far behind the face plane: they trail the turn at his 0.18 rate
     // while the face group slides 0.72 (catEngine.ts:7554) -- the differential is the depth cue.
-    ctx.translate(this.faceTurnX * 0.18, 0);
+    ctx.translate(this.faceTurnX * PARALLAX_EAR, 0);
     this.drawEars(ctx);
     ctx.restore();
   }
@@ -1661,7 +1774,7 @@ export class PetEngine {
     const grumpy = clamp(this.annoyance, 0, 1);
     // KuroCat's 2.5D face turn: the whole face group slides toward the gaze (catEngine.ts:1392).
     ctx.save();
-    ctx.translate(this.faceTurnX * 0.72, 0);
+    ctx.translate(this.faceTurnX * PARALLAX_FACE, 0);
 
     for (const side of [-1, 1] as const) {
       const ex = side * 23;

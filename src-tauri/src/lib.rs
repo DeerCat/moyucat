@@ -1,6 +1,7 @@
 mod input;
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
@@ -55,7 +56,29 @@ pub enum GazeMode {
     Window,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy)]
+/// The adjustable face of one accessory: the only four numbers any decoration exposes.
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Mount {
+    pub dx: f64,
+    pub dy: f64,
+    pub scale: f64,
+    pub tilt: f64,
+}
+
+/// Which accessory occupies which anchor slot, plus the Mount and occlusion overrides. Every map
+/// stays sparse: an absent entry means "use what the decoration's own file ships", so this block only
+/// ever carries what the user actually changed.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Decorations {
+    pub equipped: HashMap<String, String>,
+    pub mounts: HashMap<String, Mount>,
+    /// `false` paints the piece under the whole cat; a missing key keeps its authored layer.
+    pub occlude: HashMap<String, bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub scale: f64,
@@ -72,6 +95,8 @@ pub struct Settings {
     /// Spawn-time effects: the typed-key bubbles and the LMB/RMB/MMB badges.
     pub key_bubbles: bool,
     pub click_bubbles: bool,
+    /// Anchor slots and Mount overrides. Empty by default: the pet wears what the registry ships.
+    pub decorations: Decorations,
     /// Physical bottom-left origin of the pet window. -1 means "place at the
     /// bottom-right corner of the primary monitor on next start".
     pub x: i32,
@@ -91,6 +116,7 @@ impl Default for Settings {
             eye_gaze_mode: GazeMode::Screen,
             key_bubbles: true,
             click_bubbles: true,
+            decorations: Decorations::default(),
             x: -1,
             y: -1,
         }
@@ -142,7 +168,7 @@ fn write_settings(app: &AppHandle, settings: &Settings) {
 }
 
 fn current(app: &AppHandle) -> Settings {
-    *app.state::<AppState>().settings.lock().unwrap()
+    app.state::<AppState>().settings.lock().unwrap().clone()
 }
 
 /// Bottom-right of the primary work area, pulled in by a small margin so the cat
@@ -201,7 +227,9 @@ fn apply_window_flags(app: &AppHandle, s: &Settings) {
 }
 
 fn apply_settings(app: &AppHandle, settings: Settings) {
-    *app.state::<AppState>().settings.lock().unwrap() = settings;
+    // Store first: the cursor polling thread reads this lock every tick, so it must see the new
+    // flags before the emit lands. `Settings` lost `Copy` when the decoration maps arrived.
+    *app.state::<AppState>().settings.lock().unwrap() = settings.clone();
     input::set_paused(settings.paused);
     apply_window_flags(app, &settings);
     write_settings(app, &settings);
@@ -362,7 +390,7 @@ async fn open_panel(app: &AppHandle) {
 
 #[tauri::command]
 fn get_settings(state: tauri::State<AppState>) -> Settings {
-    *state.settings.lock().unwrap()
+    state.settings.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -403,17 +431,25 @@ fn anchor_resize(app: &AppHandle, scale: f64) -> Option<(i32, i32)> {
 
 /// Panel slider drag: forward scale/opacity to the pet window for a live local
 /// preview. Nothing is persisted and the native window is not resized.
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct PreviewPayload {
     scale: f64,
     opacity: f64,
     kb_tilt: f64,
     kb_facing: Facing,
+    decorations: Decorations,
 }
 
 #[tauri::command]
-fn preview_settings(app: AppHandle, scale: f64, opacity: f64, kb_tilt: f64, kb_facing: Facing) {
+fn preview_settings(
+    app: AppHandle,
+    scale: f64,
+    opacity: f64,
+    kb_tilt: f64,
+    kb_facing: Facing,
+    decorations: Decorations,
+) {
     let _ = app.emit_to(
         "main",
         "pet-preview",
@@ -422,6 +458,7 @@ fn preview_settings(app: AppHandle, scale: f64, opacity: f64, kb_tilt: f64, kb_f
             opacity,
             kb_tilt,
             kb_facing,
+            decorations,
         },
     );
 }
@@ -437,7 +474,7 @@ fn save_position(app: AppHandle, window: WebviewWindow) {
     if s.x != pos.x || s.y != pos.y {
         s.x = pos.x;
         s.y = pos.y;
-        *app.state::<AppState>().settings.lock().unwrap() = s;
+        *app.state::<AppState>().settings.lock().unwrap() = s.clone();
         write_settings(&app, &s);
     }
 }
@@ -489,7 +526,7 @@ pub fn run() {
             // (home_position, panel placement, the renderer payload) sees the
             // same scale that sizes the window.
             settings.scale = clamped_scale(settings.scale);
-            *handle.state::<AppState>().settings.lock().unwrap() = settings;
+            *handle.state::<AppState>().settings.lock().unwrap() = settings.clone();
 
             if let Some(win) = handle.get_webview_window("main") {
                 // Never steals foreground, so clicking the cat does not

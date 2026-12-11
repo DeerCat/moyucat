@@ -2,7 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PetEngine, type Facing, type FrameInfo } from "./engine";
-import { IN_SHELL, loadSettings, onSettingsChanged, type Settings } from "./settings";
+import { drawLayer, DEFAULT_EQUIPPED } from "./decorations";
+import {
+  IN_SHELL,
+  loadSettings,
+  onSettingsChanged,
+  type DecorationSettings,
+  type Settings
+} from "./settings";
 
 interface InputEvent {
   t: "keyDown" | "keyUp" | "mouseDown" | "mouseUp" | "mouseMove" | "mouseWheel";
@@ -29,6 +36,23 @@ const canvas = document.getElementById("pet") as HTMLCanvasElement;
 // gates every api call so nothing throws during module evaluation.
 const win = IN_SHELL ? getCurrentWindow() : null;
 const engine = new PetEngine(canvas);
+// The one line that puts decorations into the scene: the engine owns where and when, the registry
+// owns what. `decorations` is read per frame rather than re-wired, so equipping or re-scaling a
+// piece takes effect on the next tick without touching the engine.
+let decorations: DecorationSettings = {
+  equipped: { ...DEFAULT_EQUIPPED },
+  mounts: {},
+  occlude: {}
+};
+engine.onLayer = (layer, ctx) =>
+  drawLayer(
+    ctx,
+    layer,
+    (name) => engine.anchorFrame(name),
+    decorations.equipped,
+    decorations.mounts,
+    decorations.occlude
+  );
 
 let running = false;
 let positionSaveTimer = 0;
@@ -57,6 +81,18 @@ function wake() {
   requestAnimationFrame(loop);
 }
 
+/** A stored `equipped` only names the slots the user touched, so the shipped equipment shows through
+ *  wherever it stays silent; the reserved id "none" (decorations/index.ts) is how the panel empties
+ *  one. `mounts` replaces wholesale so a reset-to-factory can clear overrides. */
+function setDecorations(part?: Partial<DecorationSettings>) {
+  if (!part) return;
+  decorations = {
+    equipped: { ...DEFAULT_EQUIPPED, ...part.equipped },
+    mounts: { ...part.mounts },
+    occlude: { ...part.occlude }
+  };
+}
+
 function applySettings(s: Settings) {
   engine.setPaused(s.paused);
   engine.setKbTilt(s.kbTilt);
@@ -64,6 +100,7 @@ function applySettings(s: Settings) {
   engine.setGazeMode(s.eyeGazeMode);
   engine.keyBubbles = s.keyBubbles;
   engine.clickBubbles = s.clickBubbles;
+  setDecorations(s.decorations);
   if (s.clickThrough) {
     // No DOM pointer events reach a click-through window, so the cursor
     // classes would otherwise freeze on whatever the last hover left.
@@ -81,7 +118,13 @@ function applySettings(s: Settings) {
 
 /** What the panel streams while a control is being tried out; every field is
  *  optional so a partial payload only touches its own effect. */
-type Preview = { scale?: number; opacity?: number; kbTilt?: number; kbFacing?: Facing };
+type Preview = {
+  scale?: number;
+  opacity?: number;
+  kbTilt?: number;
+  kbFacing?: Facing;
+  decorations?: Partial<DecorationSettings>;
+};
 
 /** Panel slider drag: render locally without persisting or resizing the window.
  *  scale previews bottom-right-anchored inside the old window (fit-capped, same
@@ -94,6 +137,7 @@ function applyPreview(p: Preview) {
   if (Number.isFinite(p.opacity)) canvas.style.opacity = String(p.opacity);
   if (Number.isFinite(p.kbTilt)) engine.setKbTilt(p.kbTilt!);
   if (p.kbFacing) engine.setKbFacing(p.kbFacing);
+  setDecorations(p.decorations);
   wake();
 }
 

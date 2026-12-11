@@ -77,12 +77,52 @@
       body.web .titlebar {
         display: none;
       }
+      /* Two flat tabs over one hairline; they stay inside the window's own drag
+         region so the bar is still a place to move the panel. */
+      .tabs {
+        display: flex;
+        gap: 4px;
+        flex: none;
+        padding: 7px 10px 0;
+        -webkit-app-region: no-drag;
+      }
+      .tab {
+        flex: 1;
+        border: 1px solid transparent;
+        border-radius: 8px 8px 0 0;
+        background: transparent;
+        color: var(--muted);
+        font-family: inherit;
+        font-size: 11.5px;
+        padding: 5px 4px;
+        cursor: pointer;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      .tab:hover {
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--fg);
+      }
+      .tab.active {
+        background: rgba(255, 255, 255, 0.05);
+        border-color: var(--line);
+        color: var(--fg);
+        font-weight: 600;
+      }
+      .tab-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .tab-pane[hidden] {
+        display: none;
+      }
       .content {
         /* 10px here + the card's 9.5px = the 20px inset kurocat's menu uses. */
         display: flex;
         flex-direction: column;
         gap: 5px;
-        padding: 10px 10px 0;
+        padding: 7px 10px 0;
+        border-top: 1px solid var(--line);
         flex: 1;
         min-height: 0;
         overflow-y: auto;
@@ -291,60 +331,70 @@
         <button id="tbClose" type="button" title="关闭">✕</button>
       </div>
     </div>
+    <div class="tabs">
+      <button class="tab active" type="button" data-tab="cat">猫咪与键鼠</button>
+      <button class="tab" type="button" data-tab="deco">装饰</button>
+    </div>
     <div class="content">
-      <div class="card">
-        <div class="head">
-          <span class="name">大小</span>
-          <span class="chip" id="scaleOut"></span>
+      <div class="tab-pane" data-pane="cat">
+        <div class="card">
+          <div class="head">
+            <span class="name">大小</span>
+            <span class="chip" id="scaleOut"></span>
+          </div>
+          <div class="slider">
+            <input id="scale" type="range" min="0.3" max="1.6" step="0.05" />
+            <div class="ticks"><span>30%</span><span>100%</span><span>160%</span></div>
+          </div>
+          <div class="divider"></div>
+          <div class="head">
+            <span class="name">不透明度</span>
+            <span class="chip" id="opacityOut"></span>
+          </div>
+          <div class="slider">
+            <input id="opacity" type="range" min="0.35" max="1" step="0.05" />
+            <div class="ticks"><span>35%</span><span>100%</span></div>
+          </div>
         </div>
-        <div class="slider">
-          <input id="scale" type="range" min="0.3" max="1.6" step="0.05" />
-          <div class="ticks"><span>30%</span><span>100%</span><span>160%</span></div>
+        <div class="card">
+          <div class="head"><span class="name">键盘朝向</span></div>
+          <div class="pills" data-group="kbFacing">
+            <button class="pill" type="button" data-value="cat">面向猫咪</button>
+            <button class="pill" type="button" data-value="viewer">面向我</button>
+          </div>
         </div>
-        <div class="divider"></div>
-        <div class="head">
-          <span class="name">不透明度</span>
-          <span class="chip" id="opacityOut"></span>
+        <div class="card">
+          <div class="head"><span class="name">眼神跟随</span></div>
+          <div class="pills" data-group="eyeGazeMode">
+            <button class="pill" type="button" data-value="screen" title="以屏幕中心为基准跟随鼠标，放角落不翻白眼；鼠标靠近小猫时自动对视">自然居中</button>
+            <button class="pill" type="button" data-value="window" title="以小猫自身为起点直视鼠标实际方位（原版精准追踪，适合放屏幕居中）">直视鼠标</button>
+          </div>
         </div>
-        <div class="slider">
-          <input id="opacity" type="range" min="0.35" max="1" step="0.05" />
-          <div class="ticks"><span>35%</span><span>100%</span></div>
+        <div class="card toggles">
+          <button class="item" data-flag="kbTilt" type="button">
+            <span>键盘倾斜 3.4°</span><span class="check">✓</span>
+          </button>
+          <button class="item" data-flag="keyBubbles" type="button">
+            <span>按键字符气泡</span><span class="check">✓</span>
+          </button>
+          <button class="item" data-flag="clickBubbles" type="button">
+            <span>点击 LMB / RMB 气泡</span><span class="check">✓</span>
+          </button>
+          <button class="item" data-flag="alwaysOnTop" type="button">
+            <span>始终置顶显示</span><span class="check">✓</span>
+          </button>
+          <button class="item" data-flag="clickThrough" type="button">
+            <span>鼠标穿透（托盘图标可再开面板）</span><span class="check">✓</span>
+          </button>
+          <button class="item" data-flag="paused" type="button">
+            <span>暂停键鼠监听</span><span class="check">✓</span>
+          </button>
         </div>
       </div>
-      <div class="card">
-        <div class="head"><span class="name">键盘朝向</span></div>
-        <div class="pills" data-group="kbFacing">
-          <button class="pill" type="button" data-value="cat">面向猫咪</button>
-          <button class="pill" type="button" data-value="viewer">面向我</button>
-        </div>
-      </div>
-      <div class="card">
-        <div class="head"><span class="name">眼神跟随</span></div>
-        <div class="pills" data-group="eyeGazeMode">
-          <button class="pill" type="button" data-value="screen" title="以屏幕中心为基准跟随鼠标，放角落不翻白眼；鼠标靠近小猫时自动对视">自然居中</button>
-          <button class="pill" type="button" data-value="window" title="以小猫自身为起点直视鼠标实际方位（原版精准追踪，适合放屏幕居中）">直视鼠标</button>
-        </div>
-      </div>
-      <div class="card toggles">
-        <button class="item" data-flag="kbTilt" type="button">
-          <span>键盘倾斜 3.4°</span><span class="check">✓</span>
-        </button>
-        <button class="item" data-flag="keyBubbles" type="button">
-          <span>按键字符气泡</span><span class="check">✓</span>
-        </button>
-        <button class="item" data-flag="clickBubbles" type="button">
-          <span>点击 LMB / RMB 气泡</span><span class="check">✓</span>
-        </button>
-        <button class="item" data-flag="alwaysOnTop" type="button">
-          <span>始终置顶显示</span><span class="check">✓</span>
-        </button>
-        <button class="item" data-flag="clickThrough" type="button">
-          <span>鼠标穿透（托盘图标可再开面板）</span><span class="check">✓</span>
-        </button>
-        <button class="item" data-flag="paused" type="button">
-          <span>暂停键鼠监听</span><span class="check">✓</span>
-        </button>
-      </div>
+      <!-- Built by panel.ts from the decoration registry: one card per anchor the
+           registry actually has pieces for, so adding a second crown item needs no
+           panel change. -->
+      <div class="tab-pane" id="deco" data-pane="deco" hidden></div>
     </div>
     <div class="footer">
       <button id="home" type="button">回到右下角</button>

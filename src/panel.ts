@@ -1,6 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { IN_SHELL, loadSettings, saveSettings, type Settings } from "./settings";
+import {
+  BEHIND_CAT,
+  DEFAULT_EQUIPPED,
+  REGISTRY,
+  UNEQUIPPED,
+  canOcclude,
+  type AnchorName,
+  type Decoration,
+  type Mount
+} from "./decorations";
+import { DEFAULTS, IN_SHELL, loadSettings, saveSettings, type Settings } from "./settings";
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -15,23 +25,14 @@ const facingPills = Array.from(
 const gazePills = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-group="eyeGazeMode"] .pill')
 );
+const decoBlock = el<HTMLDivElement>("deco");
+const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab"));
+const panes = Array.from(document.querySelectorAll<HTMLElement>(".tab-pane"));
 
+/** kbTilt is the only row that is not a plain boolean, so it is matched by string and handled apart. */
 type Flag = "kbTilt" | "keyBubbles" | "clickBubbles" | "alwaysOnTop" | "clickThrough" | "paused";
 
-let settings: Settings = {
-  scale: 0.65,
-  opacity: 1,
-  alwaysOnTop: true,
-  clickThrough: false,
-  paused: false,
-  kbTilt: 0,
-  kbFacing: "cat",
-  eyeGazeMode: "screen",
-  keyBubbles: true,
-  clickBubbles: true,
-  x: -1,
-  y: -1
-};
+let settings: Settings = { ...DEFAULTS, decorations: { equipped: {}, mounts: {}, occlude: {} } };
 
 /** kurocat paints the filled part of the track with a --pct custom property. */
 function fill(input: HTMLInputElement) {
@@ -59,9 +60,7 @@ function render() {
   gazePills.forEach((pill) =>
     pill.classList.toggle("active", pill.dataset.value === settings.eyeGazeMode)
   );
-  items.forEach((item) =>
-    item.classList.toggle("on", flagOn(item.dataset.flag as Flag))
-  );
+  items.forEach((item) => item.classList.toggle("on", flagOn(item.dataset.flag as Flag)));
 }
 
 /** Slider drag previews live in the pet window without persisting anything;
@@ -73,11 +72,227 @@ function sendPreview() {
       scale: settings.scale,
       opacity: settings.opacity,
       kbTilt: settings.kbTilt,
-      kbFacing: settings.kbFacing
+      kbFacing: settings.kbFacing,
+      decorations: settings.decorations
     });
   } else {
     window.opener?.postMessage({ type: "pet-preview", ...settings }, "*");
   }
+}
+
+/* ------------------------------------------------------------------ 装饰 -- */
+
+const ANCHOR_LABELS: Record<AnchorName, string> = {
+  crown: "头顶",
+  face: "面部",
+  "ear.L": "左耳",
+  "ear.R": "右耳",
+  neck: "颈部",
+  back: "背部",
+  desk: "桌面"
+};
+
+/** dx/dy are design-space pixels measured along the anchor frame's own axes, and `scale` is capped
+ *  at 0.9 rather than the calibration page's 1.2: past that the duck's ink clears the click-through
+ *  silhouette (README 装饰) and the pet stops taking the drag. */
+const MOUNT_FIELDS: { key: keyof Mount; label: string; min: number; max: number; step: number }[] = [
+  { key: "dx", label: "左右", min: -26, max: 26, step: 1 },
+  { key: "dy", label: "上下", min: -12, max: 12, step: 1 },
+  { key: "scale", label: "大小", min: 0.35, max: 0.9, step: 0.01 },
+  { key: "tilt", label: "旋转", min: -180, max: 180, step: 1 }
+];
+
+function mountText(key: keyof Mount, v: number): string {
+  if (key === "scale") return `${Math.round(v * 100)}%`;
+  if (key === "tilt") return `${v.toFixed(0)}°`;
+  return v.toFixed(0);
+}
+
+/** The slider works in degrees, the Mount stores radians (`applyMount` rotates by it directly), so
+ *  every read and write of `tilt` crosses this pair. Leaving it raw made one notch 57°. */
+const DEG = 57.29578;
+const shown = (key: keyof Mount, m: Mount) => (key === "tilt" ? m.tilt * DEG : m[key]);
+const stored = (key: keyof Mount, v: number) => (key === "tilt" ? v / DEG : v);
+
+/** What the pet really wears: the saved override if there is one, else the value shipped in the
+ *  decoration file. Mirrors the merge in drawLayer, so the sliders always start on the live pose. */
+function effectiveMount(d: Decoration): Mount {
+  return { ...d.mount, ...settings.decorations.mounts[d.id] };
+}
+
+/** Whether the piece currently paints over the cat. A stored entry only exists once the user touches
+ *  the row, so an absent key means "as shipped". */
+function effectiveOcclude(d: Decoration): boolean {
+  return d.layer !== BEHIND_CAT && settings.decorations.occlude[d.id] !== false;
+}
+
+/** One toggle row, in the same shape as the flag rows of the other tab. */
+function occludeRow(d: Decoration) {
+  const row = document.createElement("button");
+  row.className = "item";
+  row.type = "button";
+  row.title = "关闭后整只猫都盖在这件装饰前面";
+  const label = document.createElement("span");
+  label.textContent = "装饰遮挡猫咪";
+  const check = document.createElement("span");
+  check.className = "check";
+  check.textContent = "✓";
+  row.append(label, check);
+  row.classList.toggle("on", effectiveOcclude(d));
+  row.addEventListener("click", () => {
+    settings.decorations = {
+      ...settings.decorations,
+      occlude: { ...settings.decorations.occlude, [d.id]: !effectiveOcclude(d) }
+    };
+    void saveSettings(settings);
+    sendPreview();
+    renderDeco();
+  });
+  return row;
+}
+
+function equippedAs(anchor: AnchorName): string {
+  return (
+    settings.decorations.equipped[anchor] ?? DEFAULT_EQUIPPED[anchor] ?? UNEQUIPPED
+  );
+}
+
+function headLabel(text: string) {
+  const head = document.createElement("div");
+  head.className = "head";
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = text;
+  head.append(name);
+  return head;
+}
+
+function sub(label: string, value: string) {
+  const head = headLabel(label);
+  const chip = document.createElement("span");
+  chip.className = "chip";
+  chip.textContent = value;
+  head.append(chip);
+  return { head, chip };
+}
+
+function ticks(spec: { min: number; max: number }, mid: string) {
+  const box = document.createElement("div");
+  box.className = "ticks";
+  for (const text of [`${spec.min}`, mid, `${spec.max}`]) {
+    const s = document.createElement("span");
+    s.textContent = text;
+    box.append(s);
+  }
+  return box;
+}
+
+function equipPills(anchor: AnchorName) {
+  const pills = document.createElement("div");
+  pills.className = "pills";
+  const buttons: { button: HTMLButtonElement; value: string }[] = [];
+  const choices = [
+    { value: UNEQUIPPED, label: "不装" },
+    ...REGISTRY.filter((d) => d.anchor === anchor).map((d) => ({ value: d.id, label: d.label }))
+  ];
+  for (const choice of choices) {
+    const button = document.createElement("button");
+    button.className = "pill";
+    button.type = "button";
+    button.textContent = choice.label;
+    button.addEventListener("click", () => {
+      setEquipped(anchor, choice.value);
+    });
+    buttons.push({ button, value: choice.value });
+    pills.append(button);
+  }
+  return { pills, buttons };
+}
+
+function setEquipped(anchor: AnchorName, id: string) {
+  settings.decorations = {
+    ...settings.decorations,
+    equipped: { ...settings.decorations.equipped, [anchor]: id }
+  };
+  void saveSettings(settings);
+  sendPreview();
+  renderDeco();
+}
+
+function mountSlider(d: Decoration, spec: (typeof MOUNT_FIELDS)[number]) {
+  const value = shown(spec.key, effectiveMount(d));
+  const { head, chip } = sub(spec.label, mountText(spec.key, value));
+  const box = document.createElement("div");
+  box.className = "slider";
+  const input = document.createElement("input");
+  input.type = "range";
+  input.min = String(spec.min);
+  input.max = String(spec.max);
+  input.step = String(spec.step);
+  input.value = String(value);
+  box.append(input, ticks(spec, mountText(spec.key, shown(spec.key, d.mount))));
+
+  const paint = () => {
+    chip.textContent = mountText(spec.key, Number(input.value));
+    fill(input);
+  };
+  input.addEventListener("input", () => {
+    settings.decorations = {
+      ...settings.decorations,
+      mounts: {
+        ...settings.decorations.mounts,
+        [d.id]: { ...effectiveMount(d), [spec.key]: stored(spec.key, Number(input.value)) }
+      }
+    };
+    paint();
+    sendPreview();
+  });
+  for (const ev of ["change", "pointerup"]) {
+    input.addEventListener(ev, () => void saveSettings(settings));
+  }
+  paint();
+  return { head, box };
+}
+
+/** Rebuilt from the registry whenever the choice changes, so the Mount rows only exist for a piece
+ *  that is actually worn and a new decoration needs no markup here. */
+function renderDeco() {
+  decoBlock.replaceChildren();
+  for (const anchor of [...new Set(REGISTRY.map((d) => d.anchor))]) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const { pills, buttons } = equipPills(anchor);
+    card.append(headLabel(ANCHOR_LABELS[anchor]), pills);
+    const worn = REGISTRY.find(
+      (d) => d.anchor === anchor && d.id === equippedAs(anchor)
+    );
+    if (worn) {
+      const divider = document.createElement("div");
+      divider.className = "divider";
+      card.append(divider);
+      if (canOcclude(worn)) card.append(occludeRow(worn));
+      for (const spec of MOUNT_FIELDS) {
+        const row = mountSlider(worn, spec);
+        card.append(row.head, row.box);
+      }
+    }
+    buttons.forEach((b) => b.button.classList.toggle("active", b.value === equippedAs(anchor)));
+    decoBlock.append(card);
+  }
+  if (!decoBlock.childElementCount) {
+    const empty = document.createElement("div");
+    empty.className = "name";
+    empty.textContent = "还没有可用的装饰";
+    decoBlock.append(empty);
+  }
+}
+
+for (const tab of tabs) {
+  tab.addEventListener("click", () => {
+    const name = tab.dataset.tab;
+    tabs.forEach((t) => t.classList.toggle("active", t === tab));
+    panes.forEach((p) => (p.hidden = p.dataset.pane !== name));
+  });
 }
 
 scale.addEventListener("input", () => {
@@ -145,7 +360,9 @@ if (IN_SHELL) {
   document.body.classList.add("web");
 }
 
+renderDeco();
 void loadSettings().then((loaded) => {
   settings = loaded;
   render();
+  renderDeco();
 });

@@ -1,6 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Facing, GazeMode } from "./engine";
+import type { AnchorName, Mount } from "./decorations/types";
+
+/** Mirrors the Rust `Decorations`. All three maps are sparse: an absent entry means the decoration's
+ *  own shipped default applies, so this only ever carries what was actually changed. */
+export interface DecorationSettings {
+  equipped: Partial<Record<AnchorName, string>>;
+  mounts: Record<string, Mount>;
+  /** `false` draws the piece behind the whole cat; a missing key keeps its shipped layer. */
+  occlude: Record<string, boolean>;
+}
 
 export interface Settings {
   scale: number;
@@ -13,6 +23,7 @@ export interface Settings {
   eyeGazeMode: GazeMode;
   keyBubbles: boolean;
   clickBubbles: boolean;
+  decorations: DecorationSettings;
   x: number;
   y: number;
 }
@@ -21,8 +32,9 @@ export const IN_SHELL = "__TAURI_INTERNALS__" in window;
 
 const STORAGE_KEY = "pet-settings:v1";
 
-/** Mirrors the Rust `Settings::default`; the browser preview has no backend to ask. */
-const DEFAULTS: Settings = {
+/** Mirrors the Rust `Settings::default`; the browser preview has no backend to ask. Exported so
+ *  the panel starts from the same object instead of a second copy of the literal. */
+export const DEFAULTS: Settings = {
   scale: 0.65,
   opacity: 1,
   alwaysOnTop: true,
@@ -33,6 +45,7 @@ const DEFAULTS: Settings = {
   eyeGazeMode: "screen",
   keyBubbles: true,
   clickBubbles: true,
+  decorations: { equipped: {}, mounts: {}, occlude: {} },
   x: -1,
   y: -1
 };
@@ -41,11 +54,26 @@ const DEFAULTS: Settings = {
  *  localStorage so the panel works outside tauri:dev too. */
 export async function loadSettings(): Promise<Settings> {
   if (!IN_SHELL) {
+    // A fresh nested block every time: sharing DEFAULTS.decorations would let the panel's edits
+    // rewrite the shipped defaults for the rest of the page's life.
+    const fresh = (): Settings => ({
+      ...DEFAULTS,
+      decorations: { equipped: {}, mounts: {}, occlude: {} }
+    });
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) } : { ...DEFAULTS };
+      if (!raw) return fresh();
+      const part = JSON.parse(raw) as Partial<Settings>;
+      const base = fresh();
+      // `decorations` is merged one level deep: a copy stored before the feature has no such key,
+      // and a hand-edited one carrying only `equipped` must not leave `mounts` undefined.
+      return {
+        ...base,
+        ...part,
+        decorations: { ...base.decorations, ...(part.decorations ?? {}) }
+      };
     } catch {
-      return { ...DEFAULTS };
+      return fresh();
     }
   }
   return invoke<Settings>("get_settings");
